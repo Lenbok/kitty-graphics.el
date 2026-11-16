@@ -103,6 +103,7 @@
 (declare-function markdown-display-inline-images "markdown-mode" (&optional begin end))
 (declare-function markdown-remove-inline-images "markdown-mode" ())
 (declare-function markdown-toggle-inline-images "markdown-mode" ())
+(defvar markdown-ts-inline-images)
 (declare-function json-encode "json" (object))
 
 ;;;; Customization
@@ -5704,7 +5705,7 @@ buffer file's directory.  Remote URLs are skipped; use a browser or a
 dedicated download step if you need them rendered.  Links inside HTML
 comments (`<!-- ... -->') are ignored and any stale overlay on the
 commented line is removed, matching the org-mode comment behaviour."
-  (when (derived-mode-p 'markdown-mode)
+  (when (derived-mode-p 'markdown-mode 'markdown-ts-mode)
     (let ((start (or begin (point-min)))
           (stop (or end (point-max)))
           (default-directory (if buffer-file-name
@@ -5768,6 +5769,38 @@ commented line is removed, matching the org-mode comment behaviour."
             (kitty-graphics-remove-images)
           (kitty-graphics--markdown-display-inline-images-tty)))
     (apply orig-fn args)))
+
+;;;; markdown-ts-mode integration
+
+(defun kitty-graphics--markdown-ts-toggle-advice (orig-fn &rest args)
+  "Around advice for `markdown-ts-toggle-inline-images'.
+The built-in command relies on `display-images-p', which is nil in a
+terminal, so it would show nothing.  Keep its flag in sync and use the
+terminal scanner instead."
+  (if (and kitty-graphics-mode (not (display-graphic-p)))
+      (let ((has-images (cl-some (lambda (ov) (overlay-get ov 'kitty-graphics))
+                                 (overlays-in (point-min) (point-max)))))
+        (kitty-graphics--log "advice: markdown-ts-toggle has-images=%s" has-images)
+        (if has-images
+            (kitty-graphics-remove-images)
+          (kitty-graphics--markdown-display-inline-images-tty))
+        (setq markdown-ts-inline-images (not has-images))
+        (message "Inline images %s" (if has-images "disabled" "enabled")))
+    (apply orig-fn args)))
+
+(defun kitty-graphics--markdown-ts-auto-display ()
+  "Display images when `markdown-ts-inline-images' is set in a terminal.
+Run from `markdown-ts-mode-hook'; deferred so the buffer has a window."
+  (when (and kitty-graphics-mode (not (display-graphic-p))
+             markdown-ts-inline-images)
+    (let ((buf (current-buffer)))
+      (run-with-idle-timer
+       0 nil
+       (lambda ()
+         (when (and (buffer-live-p buf) (get-buffer-window buf t))
+           (with-current-buffer buf
+             (when (and kitty-graphics-mode markdown-ts-inline-images)
+               (kitty-graphics--markdown-display-inline-images-tty)))))))))
 
 ;;;; LaTeX fragment preview integration
 
@@ -8475,6 +8508,10 @@ translated to casty IPC commands."
                 #'kitty-graphics--markdown-remove-advice)
     (advice-add 'markdown-toggle-inline-images :around
                 #'kitty-graphics--markdown-toggle-advice))
+  (with-eval-after-load 'markdown-ts-mode
+    (advice-add 'markdown-ts-toggle-inline-images :around
+                #'kitty-graphics--markdown-ts-toggle-advice)
+    (add-hook 'markdown-ts-mode-hook #'kitty-graphics--markdown-ts-auto-display))
   (with-eval-after-load 'dired
     (advice-add 'dired-find-file :around
                 #'kitty-graphics--dired-find-file-advice)
@@ -8524,6 +8561,8 @@ translated to casty IPC commands."
   (advice-remove 'markdown-display-inline-images #'kitty-graphics--markdown-display-advice)
   (advice-remove 'markdown-remove-inline-images #'kitty-graphics--markdown-remove-advice)
   (advice-remove 'markdown-toggle-inline-images #'kitty-graphics--markdown-toggle-advice)
+  (advice-remove 'markdown-ts-toggle-inline-images #'kitty-graphics--markdown-ts-toggle-advice)
+  (remove-hook 'markdown-ts-mode-hook #'kitty-graphics--markdown-ts-auto-display)
   (advice-remove 'dired-find-file #'kitty-graphics--dired-find-file-advice)
   (advice-remove 'dired-find-file-other-window
                  #'kitty-graphics--dired-find-file-other-window-advice)
